@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+# outputs of the examples
+quickstart_output/
+examples/demo_run*/
+examples/demo_output/
+gazelle_plots/

@@ -64,7 +64,7 @@ import gazelle_plot as gp
 
 res = gp.read("fort.42")                    # results table (menu command O)
 drv = gp.read_driver("gzl_X.txt")           # X(t) (menu command X)
-lcs = gp.read_lclist("lightcurves.lis")     # the list Gazelle was run on
+lcs = gp.read_lclist("lightcurves.lis", ebmv=0.011)  # list + Gazelle's E(B-V)
 
 res.table(ref="B")                          # one row per band, lags vs B
 res.to_csv_dir("csv/")                      # fluxes / sed / lags .csv + meta.json
@@ -106,6 +106,18 @@ misleading, so the columns are renamed:
 | | `gal` | `const` | the **constant** component, F̄ + ΔF·X_g (PyROA calls it "Galaxy") |
 | | `sys` | `sys` | extra error added to each band (see [below](#the-model-residuals-and-the-extra-variance)) |
 | lags (`Disk lags ROA(…)`; one block per ROA timescale Δ) | `lag`, `lag/(1+z)` | `lag`, `lag_rest` | observed- and rest-frame lag in days, relative to X(t) |
+
+> **All fluxes in the table are dereddened.** Gazelle corrects every light
+> curve for Milky Way extinction when it loads them, using the E(B−V) in its
+> AGN table and its own law (Seaton 1979 UV, Nandy 1975 optical, R = 3.2),
+> and only then fits. So `mean` (B(λ), the mean SED), `rms` (A(λ)),
+> `faint`/`bright`, `disc_faint`/`disc_bright`, `const` and `sys` are all
+> in dereddened flux. X(t), X_f, X_b, X_g and the lags are unaffected,
+> because the correction is a constant factor per band. To compare with
+> observed photometry (e.g. the constant component against a host-galaxy
+> measurement), multiply by 10^(−0.4·A_λ), with
+> `A_λ = gp.extmag(pivot, ebmv)`. Data plotted against the model must be
+> read with the same `ebmv` (see [below](#the-light-curve-list--lightcurveset)).
 
 Every value column has an `_err` companion. Every table also has `band`,
 `kind` (`spec` for spectral bins named `c<wavelength>`, otherwise `phot`),
@@ -150,7 +162,7 @@ converted to mJy. Each light-curve file has columns time, flux and error;
 `#` and `!` start comments.
 
 ```python
-lcs = gp.read_lclist("lightcurves.lis", ebmv=0.0, bands=None)
+lcs = gp.read_lclist("lightcurves.lis", ebmv=0.011, bands=None)   # Gazelle's E(B-V)
 lcs["B"]                  # DataFrame t, flux, err (mJy)
 lcs.info                  # pivot, fwhm, band, file, scale, ftype
 lcs.curves                # dict band -> DataFrame
@@ -204,14 +216,43 @@ The model curves use the absolute lags, so they don't change.
 ```python
 m   = gp.model_lightcurve(res, "B", drv)          # t, model, err
 r   = gp.residuals(res, "B", drv, lcs["B"])       # t, flux, err (inflated), model, chi
-ff  = gp.fluxflux_points(res, "B", drv, lcs["B"]) # X(t - tau), flux, err
+ff  = gp.fluxflux_points(res, "B", drv, lcs["B"]) # X at the data times, flux, err
 ok  = gp.check_consistency(res, drv)              # same run? (ROA, time range)
 est = gp.estimate_driver(res, lcs)                # approximate X(t) from table + data
 ```
 
-**Model envelope.** The model is F = F̄ + ΔF·X(t − τ). Its 1σ envelope
-combines the X(t) uncertainty with the errors on F̄ and ΔF:
-σ² = (ΔF·σ_X)² + σ_F̄² + (X·σ_ΔF)².
+**How Gazelle evaluates its model, and how it is rebuilt here.** The
+light-curve model, the χ residuals and the flux–flux points follow
+`gazelle.for` step by step:
+
+- X(t) is built on a uniform grid from every band's data at its *observed*
+  time, with no lag shift, and written to the X file with σ_X.
+- At a data time t, Gazelle doesn't interpolate that grid. It smooths it
+  once more with the ROA window (same shape and Δ), giving x̃(t).
+- The lag enters as a first-order term, so the model is
+  F(t) = F̄ + ΔF·[x̃(t) − τ·dX/dt], where dX/dt is the centred difference
+  on the grid and τ the observed-frame lag relative to X(t).
+- σ_sys is the maximum-likelihood excess rms of the residuals about the
+  zero-lag model F̄ + ΔF·x̃(t).
+
+`model_lightcurve(method="gazelle")` is the default and does exactly this,
+including Gazelle's single-precision times. On a real run, refitting σ_sys
+from the rebuilt zero-lag residuals reproduces the table to its printed
+precision in every band. Options:
+- `include_lag=False` gives that zero-lag model.
+- `method="shift"` gives the simpler F̄ + ΔF·X(t − τ). It isn't Gazelle's
+  model: its residuals are too small, with χ²/N ≈ 0.75 instead of ≈ 1.
+- `gp.roa(t, d, s, tf, shape, delta)` is Gazelle's running optimal
+  average, and `gp.gazelle_x` returns x̃(t), σ_X and dX/dt.
+
+**Model envelope.** The 1σ envelope combines the X(t) uncertainty with the
+errors on F̄ and ΔF: σ² = (ΔF·σ_X)² + σ_F̄² + (X·σ_ΔF)².
+
+**Dereddening matters for χ.** Gazelle dereddens the data with the E(B−V)
+in its AGN table, so the light curves must be read with the same value:
+`read_lclist(path, ebmv=…)`. If `ebmv` is left out, the data are not
+dereddened and the plots warn. For NGC 4051 (E(B−V) = 0.011) that offset
+alone moves every χ by −1 to −2.5. Pass `ebmv=0` when Gazelle used none.
 
 **Extra variance (`sys`).** Gazelle fits an extra error σ_sys for each band,
 added in quadrature to the data errors. It is the `sys` column. In
@@ -322,7 +363,7 @@ MCMC chains, e.g. PyROA's, as outlines. Options: `ref`, `bands`, `ncols`,
 ![flux-flux](docs/images/fluxflux.png)
 
 F against X for each band, as in PyROA's `FluxFlux`, with the model line and
-its 1σ band. With `lcs=` and `driver=`, the data are plotted at X(t − τ).
+its 1σ band. With `lcs=` and `driver=`, the data are plotted at the driver value Gazelle uses for them, x̃(t) − τ·dX/dt.
 Vertical lines mark X_g, X_f and X_b. As in Gazelle, X_g is the largest X at
 which a band's flux reaches zero, so the bluest band's line passes through
 zero there; each band's flux at X_g is its constant component. Band names are off by
@@ -385,6 +426,7 @@ error starts with a 1. `sig=2` always keeps two.
 | `band_names` | | dict band → label, e.g. `{"c1340": r"1340\,\AA"}`; filters are set in italics |
 | `notes` | `True` | explain the columns in the generated caption |
 | `path` | | also write to this file |
+| `ebmv` | `None` | Gazelle's E(B−V), quoted in the caption; the caption always states that the fluxes are dereddened |
 
 The output compiles with plain LaTeX (no extra packages), and works with
 the MNRAS class.
@@ -506,6 +548,13 @@ template for the file formats.
 - **No covariances.** Gazelle gives each lag's error relative to X(t) only,
   so a lag difference with error √(σ₁² + σ₂²) is an upper bound when the
   lags are correlated.
+- **σ_X across seasonal gaps.** Gazelle's X(t) uncertainty comes from the
+  ROA weights. Far from any data it grows roughly as √cosh(gap/Δ), so a
+  100-day gap with Δ = 2 d gives σ_X of order 10⁴–10⁵, whereas X(t) itself
+  has rms 1 by construction. The panels take their y range from the data,
+  X(t) and the model curve, and the envelope is drawn as written. Where
+  X(t) is unconstrained it runs off the panel. `plot_driver(ylim=None)`
+  autoscales to the envelope instead.
 - **Lag histograms** are drawn from Gazelle's lag ± error, since Gazelle
   doesn't sample the lags. They are Gaussians, not posteriors.
 

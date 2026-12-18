@@ -93,6 +93,8 @@ LATEX_COLUMNS = {
     "sys": dict(key="sys", head=r"$\sigma_{\rm sys}$", unit="(mJy)"),
     "lag": dict(key="lag_rest", head=r"$\tau$", unit="(d)"),
 }
+_FLUX_KEYS = {"faint", "bright", "mean", "rms", "disc_faint", "disc_bright",
+              "const", "sys"}
 LATEX_DEFAULT = ("band", "pivot", "mean", "rms", "const", "sys", "lag")
 
 
@@ -259,7 +261,7 @@ class GazelleResult:
     def to_latex(self, path=None, bands=None, columns=LATEX_DEFAULT,
                  delta=None, ref=None, rest=True, sig=1, caption=None,
                  label="tab:gazelle", env="table", band_names=None,
-                 notes=True) -> str:
+                 notes=True, ebmv=None) -> str:
         """
         Publication table (MNRAS-ready LaTeX) of the Gazelle results.
 
@@ -276,6 +278,11 @@ class GazelleResult:
         band_names : dict band -> label, e.g. {"c1340": "1340"}; filters are
             set in italics.
         path : also write the text there.
+        ebmv : the Milky Way E(B-V) Gazelle dereddened with (its AGN
+            table's value), quoted in the caption. Gazelle corrects the data
+            for Galactic extinction before fitting, so every flux in its
+            table is dereddened; the generated caption says so whether or
+            not the value is given.
         Returns the LaTeX string.
         """
         t = self.table(delta, ref).set_index("band")
@@ -321,6 +328,12 @@ class GazelleResult:
                    r" $F_{\rm const}$ is the flux at $X = X_g$; $\sigma_{\rm sys}$ is the"
                    r" extra error added in quadrature to the data."
                    if notes else "")
+                + ((r" Fluxes are corrected for Galactic extinction"
+                    + (rf" with $E(B-V) = {ebmv:g}$" if ebmv is not None
+                       else "")
+                    + r" (Seaton 1979; Nandy 1975; $R_V = 3.2$), as Gazelle"
+                      r" dereddens the data before fitting.")
+                   if any(c["key"] in _FLUX_KEYS for c in cols) else "")
                 + (rf" Lags are {'rest-frame, ' if rest else 'observed-frame, '}"
                    + (rf"relative to {_tex_band(ref)}; each error is the"
                       r" uncertainty relative to $X(t)$." if ref else
@@ -637,7 +650,7 @@ class LightCurveSet:
         return f"LightCurveSet({len(self)} bands, E(B-V) = {self.meta['ebmv']})"
 
 
-def read_lclist(path, ebmv: float = 0.0, bands=None) -> LightCurveSet:
+def read_lclist(path, ebmv=None, bands=None) -> LightCurveSet:
     """
     Read a Gazelle light-curve list and the light curves it names.
 
@@ -648,7 +661,10 @@ def read_lclist(path, ebmv: float = 0.0, bands=None) -> LightCurveSet:
     error; ``#`` and ``!`` start comments.
 
     ebmv : Milky Way E(B-V) to deredden with, as Gazelle does (its AGN table
-        lists E(B-V) for each of its AGN). Use 0 to keep the fluxes as observed.
+        lists E(B-V) for each of its AGN). Give the value Gazelle used, or 0
+        explicitly if it used none; left as None the data are not dereddened
+        and the plots warn, since undereddened data sit below Gazelle's model
+        and offset every chi residual.
     bands : optional list of band names to read.
     """
     path = Path(path)
@@ -675,7 +691,7 @@ def read_lclist(path, ebmv: float = 0.0, bands=None) -> LightCurveSet:
         d = d[np.argsort(d[:, 0], kind="stable")]
         flux, err = _to_mjy(d[:, 1], d[:, 2], r["scale"], r["ftype"],
                             r["pivot"])
-        if ebmv:
+        if ebmv:   # None or 0: not dereddened
             fac = 10 ** (0.4 * extmag(r["pivot"], ebmv))
             flux, err = flux * fac, err * fac
         curves[r["band"]] = pd.DataFrame(dict(t=d[:, 0], flux=flux, err=err))

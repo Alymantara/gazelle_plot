@@ -13,7 +13,7 @@ def main(argv=None):
     ap.add_argument("results", help="Gazelle results table (fort.42/.out) or CSV")
     ap.add_argument("--driver", help="X(t) file written by Gazelle (gzl_X.txt)")
     ap.add_argument("--lis", help="Gazelle light-curve list (*.lis)")
-    ap.add_argument("--ebmv", type=float, default=0.0,
+    ap.add_argument("--ebmv", type=float, default=None,
                     help="Milky Way E(B-V) to deredden the light curves with,"
                          " as Gazelle did (default 0)")
     ap.add_argument("--bands", nargs="*", help="bands for multi-panel plots")

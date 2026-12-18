@@ -22,7 +22,7 @@ gap = gp.make_demo(out / "demo_run_gap", gap=(70, 95))
 
 res = gp.read(demo["results"])
 drv = gp.read_driver(demo["driver"])
-lcs = gp.read_lclist(demo["lis"])
+lcs = gp.read_lclist(demo["lis"], ebmv=0)   # the demo has no extinction
 print(res)
 res.to_csv_dir(out / "csv")
 res.to_latex(out / "table.tex", bands=res.photometric().band, ref="B")
@@ -40,7 +40,7 @@ figs = {
                                  lcs=lcs, driver=drv)[0],
     "sed": gp.plot_sed(res)[0],
     "gap": gp.plot_lightcurves(gp.read(gap["results"]),
-                               gp.read_lclist(gap["lis"]),
+                               gp.read_lclist(gap["lis"], ebmv=0),
                                gp.read_driver(gap["driver"]),
                                bands=["c1197", "B", "z"], ref="B",
                                mjd=(60050, 60115))[0],

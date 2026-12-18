@@ -1,20 +1,34 @@
 """
 Gazelle's light-curve model, rebuilt from its output.
 
-Gazelle fits every band with
+How Gazelle evaluates its model at a time t (gazelle.for, "Revise SEDs"):
 
-    F(lambda, t) = avg(lambda) + rms(lambda) * X(t - tau(lambda))
+    F(lambda, t) = avg + rms * [ x~(t) - tau * dX/dt(t) ]
 
-where X(t) is the normalised driving light curve (zero mean, unit rms). The
-results table gives avg, rms and tau with errors and the X file gives X(t)
-with sigma_X, so the model and its 1-sigma envelope can be rebuilt:
+* X(t) is built on a uniform time grid from every band's data at its
+  *observed* time (no lag shift) and written to the X file with sigma_X.
+* x~(t) is that grid X(t) smoothed once more by the ROA window (same shape
+  and half-width Delta), with weights win((t_i - t)/Delta) / sigma_X,i^2.
+  Gazelle evaluates the model at the data times this way, not by
+  interpolating the grid.
+* the lag enters as the first-order (Taylor) term -tau * rms * dX/dt, with
+  dX/dt the centred difference on the grid; tau is the observed-frame lag
+  relative to X(t).
+* Gazelle's extra error ``sys`` is the maximum-likelihood excess rms of the
+  residuals about the zero-lag model avg + rms x~(t).
 
+``model_lightcurve(method="gazelle")`` (the default) follows these steps,
+so the model, the chi residuals and the flux-flux points are the ones Gazelle
+fitted. Rebuilding sys from the zero-lag residuals reproduces the table to
+its printed precision; ``include_lag=False`` gives that zero-lag model.
+``method="shift"`` is the simpler X(t - tau) interpolation used before
+2026-12-18 (smoother residual structure is lost; chi^2/N comes out below 1).
+
+The 1-sigma envelope is
     sigma_F^2 = (rms sigma_X)^2 + sigma_avg^2 + (X sigma_rms)^2.
-
-Gazelle does not write its model light curves to disk, so this is a
-reconstruction. It matches Gazelle only when the X file comes from the same
-run (same ROA shape and Delta) as the results table; ``check_consistency``
-reports the mismatch.
+The model matches Gazelle only when the X file comes from the same run (same
+ROA shape and Delta) as the results table; ``check_consistency`` reports a
+mismatch.
 """
 
 from __future__ import annotations
@@ -25,7 +39,8 @@ import numpy as np
 import pandas as pd
 
 __all__ = ["model_lightcurve", "fluxflux_points", "fluxflux_line",
-           "check_consistency", "residuals", "estimate_driver"]
+           "check_consistency", "residuals", "estimate_driver", "roa",
+           "gazelle_x"]
 
 
 def check_consistency(result, driver, warn=True) -> bool:
@@ -41,16 +56,79 @@ def check_consistency(result, driver, warn=True) -> bool:
     return ok
 
 
+_WINDOWS = {
+    "B": lambda x: (np.abs(x) <= 1).astype(float),
+    "C": lambda x: 1.0 / np.cosh(np.clip(x, -700, 700)),
+    "G": lambda x: np.exp(-0.5 * x * x),
+    "L": lambda x: 1.0 / (1.0 + x * x),
+    "S": lambda x: 1.0 / np.sqrt(1.0 + x * x),
+}
+
+
+def roa(t, d, s, tf, shape="C", delta=2.0, chunk=2000):
+    """Gazelle's running optimal average (misc.for ROA/ROAOW): at each tf,
+    sum w d / sum w with w = max(win((t - tf)/delta), 1e-15) / s^2.
+    Returns (f, sigma_f)."""
+    win = _WINDOWS[str(shape).upper()[0]]
+    t, d, s = (np.asarray(a, float) for a in (t, d, s))
+    ok = s > 0
+    t, d, w0 = t[ok], d[ok], 1.0 / s[ok] ** 2
+    tf = np.atleast_1d(np.asarray(tf, float))
+    f = np.empty(len(tf))
+    sf = np.empty(len(tf))
+    for i in range(0, len(tf), chunk):
+        x = (t[None, :] - tf[i:i + chunk, None]) / delta
+        w = np.maximum(win(x), 1e-15) * w0
+        sw = w.sum(1)
+        f[i:i + chunk] = (w * d).sum(1) / sw
+        sf[i:i + chunk] = 1.0 / np.sqrt(sw)
+    return f, sf
+
+
+def _roa_setup(result, driver):
+    shape = driver.meta.get("roa_shape") or result.meta.get("roa_shape") or "C"
+    delta = driver.meta.get("roa_delta") or result.meta.get("roa_delta") or 2.0
+    return shape, float(delta)
+
+
+def gazelle_x(result, driver, t):
+    """x~(t), sigma_X(t) and dX/dt(t) as Gazelle evaluates them at times t
+    (times rounded to single precision, as Gazelle stores them)."""
+    shape, delta = _roa_setup(result, driver)
+    t = np.asarray(t, np.float32).astype(float)
+    ut, X, sX = driver.t, driver.X, driver.X_err
+    xs, _ = roa(ut, X, sX, t, shape, delta)
+    im = np.r_[0, np.arange(len(ut) - 1)]
+    ip = np.r_[np.arange(1, len(ut)), len(ut) - 1]
+    dX = (X[ip] - X[im]) / (ut[ip] - ut[im])
+    kw = dict(left=np.nan, right=np.nan)
+    return xs, np.interp(t, ut, sX, **kw), np.interp(t, ut, dX, **kw)
+
+
 def model_lightcurve(result, band, driver, t=None, delta=None,
-                     lag_col="lag") -> pd.DataFrame:
-    """Model light curve of ``band`` on times ``t`` (default: X(t) grid,
-    shifted by the band's lag). Returns DataFrame t, model, err."""
+                     lag_col="lag", method="gazelle",
+                     include_lag=True) -> pd.DataFrame:
+    """Model light curve of ``band`` at times ``t`` (default: the X(t) grid).
+
+    method="gazelle" (default): avg + rms [x~(t) - tau dX/dt], Gazelle's own
+        evaluation (see the module docstring); include_lag=False drops the
+        lag term, giving the model Gazelle's ``sys`` is fitted to.
+    method="shift": avg + rms X(t - tau), interpolated (pre-2026-12-18).
+    Returns DataFrame t, model, err (1 sigma)."""
     r = result.row(band, delta)
     lag = float(r.get(lag_col, 0.0)) if np.isfinite(r.get(lag_col, np.nan)) \
         else 0.0
-    if t is None:
-        t = driver.t + lag
-    X, sX = driver(t, lag)
+    if method == "gazelle":
+        if t is None:
+            t = driver.t
+        xs, sX, dX = gazelle_x(result, driver, t)
+        X = xs - (lag * dX if include_lag else 0.0)
+    elif method == "shift":
+        if t is None:
+            t = driver.t + lag
+        X, sX = driver(t, lag)
+    else:
+        raise ValueError(f"method must be 'gazelle' or 'shift', not {method!r}")
     mean, rms = r["mean"], r["rms"]
     err = np.sqrt((rms * sX) ** 2 + r.get("mean_err", 0.0) ** 2
                   + (X * r.get("rms_err", 0.0)) ** 2)
@@ -58,12 +136,16 @@ def model_lightcurve(result, band, driver, t=None, delta=None,
                              err=err))
 
 
-def residuals(result, band, driver, lc, delta=None, add_sys=True):
-    """Normalised residuals (data - model) / sigma at the data times, where
-    sigma includes Gazelle's extra systematic error ``sys`` (as PyROA adds
-    its sigma). Returns DataFrame t, flux, err (inflated), model, chi."""
+def residuals(result, band, driver, lc, delta=None, add_sys=True,
+              method="gazelle", include_lag=True):
+    """Normalised residuals (data - model) / sigma at the data times, with
+    sigma^2 = err^2 + sys^2 (Gazelle's extra error; add_sys=False omits it).
+    The model is Gazelle's own (``model_lightcurve``; method and include_lag
+    are passed on). ``lc`` must be read as Gazelle read it, i.e. with the
+    same E(B-V) (``read_lclist(..., ebmv=)``), or chi is offset.
+    Returns DataFrame t, flux, err (inflated), model, chi."""
     m = model_lightcurve(result, band, driver, t=lc["t"].to_numpy(),
-                         delta=delta)
+                         delta=delta, method=method, include_lag=include_lag)
     r = result.row(band, delta)
     sys = float(r.get("sys", 0.0)) if add_sys and np.isfinite(
         r.get("sys", np.nan)) else 0.0
@@ -74,11 +156,18 @@ def residuals(result, band, driver, lc, delta=None, add_sys=True):
                              / err))
 
 
-def fluxflux_points(result, band, driver, lc, delta=None) -> pd.DataFrame:
-    """Data of ``band`` against X(t - tau): DataFrame X, X_err, flux, err."""
+def fluxflux_points(result, band, driver, lc, delta=None,
+                    method="gazelle") -> pd.DataFrame:
+    """Data of ``band`` against the driver as Gazelle evaluates it at the data
+    times, x~(t) - tau dX/dt (method="shift": X(t - tau)).
+    Returns DataFrame X, X_err, flux, err."""
     r = result.row(band, delta)
     lag = float(r.get("lag", 0.0)) if np.isfinite(r.get("lag", np.nan)) else 0.0
-    X, sX = driver(lc["t"].to_numpy(), lag)
+    if method == "gazelle":
+        xs, sX, dX = gazelle_x(result, driver, lc["t"].to_numpy())
+        X = xs - lag * dX
+    else:
+        X, sX = driver(lc["t"].to_numpy(), lag)
     sys = float(r.get("sys", 0.0)) if np.isfinite(r.get("sys", np.nan)) else 0.0
     return pd.DataFrame(dict(X=X, X_err=sX, flux=lc["flux"].to_numpy(),
                              err=np.sqrt(lc["err"].to_numpy() ** 2 + sys ** 2)))

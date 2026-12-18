@@ -142,7 +142,7 @@ def test_latex(synth):
 def test_demo_run(tmp_path):
     p = gp.make_demo(tmp_path / "demo", gap=(60, 80))
     r, d = gp.read(p["results"]), gp.read_driver(p["driver"])
-    lcs = gp.read_lclist(p["lis"])
+    lcs = gp.read_lclist(p["lis"], ebmv=0)
     t, m = r.table(), r.meta
     assert len(t) == 20 and (t["kind"] == "spec").sum() == 12
     assert np.abs(t["faint"] - (t["mean"] + t["rms"] * m["Xf"])).max() < 5e-3
@@ -157,3 +157,41 @@ def test_demo_run(tmp_path):
     gp.use_style()
     fig, _ = gp.plot_lightcurves(r, lcs, d, bands=["u", "B", "z"], ref="B")
     fig, _ = gp.plot_fluxflux(r, lcs=lcs, driver=d)
+
+
+def test_driver_ylim_ignores_unbounded_envelope():
+    import pandas as pd
+    t = np.linspace(0, 300, 601)
+    X = np.sin(t / 20)
+    e = np.where((t > 100) & (t < 200), 1e5, 0.02)      # seasonal gap
+    drv = gp.Driver(pd.DataFrame(dict(t=t, X=X, X_err=e)), {})
+    gp.use_style()
+    fig, ax = gp.plot_driver(drv)
+    lo, hi = ax.get_ylim()
+    assert -2 < lo < -1 and 1 < hi < 2
+
+
+def test_roa_and_gazelle_model(tmp_path):
+    # ROA = Gazelle's weighted running average with a 1/cosh window
+    t = np.array([0.0, 1.0, 2.0])
+    f, sf = gp.roa(t, np.array([1.0, 2.0, 3.0]), np.ones(3), [1.0], "C", 1.0)
+    w = 1 / np.cosh(np.array([-1.0, 0.0, 1.0]))
+    assert f[0] == pytest.approx(np.sum(w * [1, 2, 3]) / w.sum())
+    assert sf[0] == pytest.approx(1 / np.sqrt(w.sum()))
+    p = gp.make_demo(tmp_path / "d")
+    r, d, l = gp.read(p["results"]), gp.read_driver(p["driver"]), gp.read_lclist(p["lis"], ebmv=0)
+    g = gp.residuals(r, "B", d, l["B"])                     # Gazelle's model
+    s = gp.residuals(r, "B", d, l["B"], method="shift")     # X(t - tau)
+    assert np.isfinite(g.chi).all() and np.isfinite(s.chi).all()
+    z = gp.model_lightcurve(r, "z", d, t=[60050.0], include_lag=False)
+    xs, _, _ = gp.gazelle_x(r, d, [60050.0])
+    row = r.row("z")
+    assert z.model[0] == pytest.approx(row["mean"] + row["rms"] * xs[0])
+    with pytest.raises(ValueError):
+        gp.model_lightcurve(r, "z", d, method="nope")
+
+
+def test_latex_states_dereddening(synth):
+    assert "Galactic extinction" in synth.to_latex()
+    assert "E(B-V) = 0.011" in synth.to_latex(ebmv=0.011)
+    assert "Galactic extinction" not in synth.to_latex(columns=("band", "lag"))

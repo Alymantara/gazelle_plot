@@ -105,7 +105,7 @@ Pass `ebmv=` to deredden as Gazelle does.
 """)
 code("""
 drv = gp.read_driver(demo["driver"])
-lcs = gp.read_lclist(demo["lis"])
+lcs = gp.read_lclist(demo["lis"], ebmv=0)   # the demo has no extinction
 print(drv); print(lcs)
 lcs.info.head()
 """)
@@ -200,7 +200,7 @@ the gap.
 """)
 code("""
 res_g, drv_g = gp.read(gap["results"]), gp.read_driver(gap["driver"])
-lcs_g = gp.read_lclist(gap["lis"])
+lcs_g = gp.read_lclist(gap["lis"], ebmv=0)
 fig, axes = gp.plot_lightcurves(res_g, lcs_g, drv_g, bands=["c1197", "B", "z"],
                                 ref="B", mjd=(60050, 60115))
 """)

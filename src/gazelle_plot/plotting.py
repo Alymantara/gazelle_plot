@@ -18,7 +18,21 @@ import numpy as np
 import pandas as pd
 from matplotlib import gridspec
 
+import warnings
+
 from . import model as _model
+
+
+def _check_ebmv(lcs):
+    """Gazelle dereddens the light curves with the E(B-V) of its AGN table;
+    data read without it sit below the model and every chi is offset."""
+    meta = getattr(lcs, "meta", {})
+    if "ebmv" in meta and meta["ebmv"] is None:
+        warnings.warn("light curves were read without ebmv=, but Gazelle "
+                      "dereddens with its AGN table's E(B-V): read them with "
+                      "read_lclist(..., ebmv=<Gazelle's value>) or the data "
+                      "and chi residuals are offset from the model.",
+                      stacklevel=3)
 
 __all__ = ["use_style", "style_path", "band_colors", "plot_driver",
            "plot_lightcurves", "plot_lightcurve", "plot_lag_spectrum", "plot_lag_distributions",
@@ -151,9 +165,28 @@ def _band_tex(b):
 # ─────────────────────────────────────────────────────────────────────────────
 #  Driving light curve
 # ─────────────────────────────────────────────────────────────────────────────
-def plot_driver(driver, ax=None, color="k", xlim=None, shift=0.0):
+def _driver_ylim(t, X, xlim=None):
+    """y range of the X(t) panel from the X(t) curve itself (not from its
+    envelope): where no data constrain X(t), e.g. in seasonal gaps, Gazelle's
+    sigma_X grows without bound, and an envelope-based range would squash the
+    curve flat. The envelope is drawn as given and runs off the panel there."""
+    w = np.ones(len(t), bool) if xlim is None else \
+        (t >= xlim[0]) & (t <= xlim[1])
+    if not w.any():
+        return None
+    lo, hi = float(np.min(X[w])), float(np.max(X[w]))
+    r = max(hi - lo, 0.5)
+    return lo - 0.25 * r, hi + 0.35 * r
+
+
+def plot_driver(driver, ax=None, color="k", xlim=None, shift=0.0,
+                ylim="curve"):
     """X(t) with its 1-sigma envelope (PyROA's grey band and line).
-    ``shift`` (d) moves X(t) later in time, e.g. by a reference band's lag."""
+    ``shift`` (d) moves X(t) later in time, e.g. by a reference band's lag.
+    ``ylim``: "curve" (default) sets the y range from X(t) itself, so an
+    envelope that blows up where no data constrain X(t) (seasonal gaps) runs
+    off the panel instead of flattening the curve; None leaves matplotlib's
+    autoscale (includes the envelope); or a (lo, hi) tuple."""
     if ax is None:
         _, ax = plt.subplots(figsize=(PAGE_W, 1.4))
     t, X, e = driver.t + shift, driver.X, driver.X_err
@@ -164,6 +197,12 @@ def plot_driver(driver, ax=None, color="k", xlim=None, shift=0.0):
     ax.set_xlabel("MJD")
     if xlim is not None:
         ax.set_xlim(*xlim)
+    if isinstance(ylim, str) and ylim == "curve":
+        yl = _driver_ylim(t, X, xlim)
+        if yl is not None:
+            ax.set_ylim(*yl)
+    elif ylim is not None:
+        ax.set_ylim(*ylim)
     return ax.figure, ax
 
 
@@ -183,7 +222,8 @@ def plot_lightcurves(result, lcs, driver=None, bands=None, delta=None,
                      ref=None, colors=None, show_driver=True,
                      show_residuals=True, show_lags=True, show_values=False,
                      label_bands=True, xlim=None, mjd=None, lag_range=None,
-                     width=PAGE_W, panel_height=0.95, width_ratios=(5, 1)):
+                     width=PAGE_W, panel_height=0.95, width_ratios=(5, 1),
+                     method="gazelle"):
     """
     PyROA ``Lightcurves`` figure for Gazelle: one row per band with the data,
     the Gazelle model and its 1-sigma envelope, normalised residuals (chi)
@@ -201,6 +241,8 @@ def plot_lightcurves(result, lcs, driver=None, bands=None, delta=None,
     label_bands : band names in the panels.
     mjd : (start, end) time window to show; the y ranges follow the data
         and model inside it. ``xlim`` sets the axis alone.
+    method : "gazelle" (Gazelle's own model, default) or "shift"
+        (X(t - tau) interpolation); see ``model_lightcurve``.
     """
     bands = list(bands) if bands is not None else [
         b for b in pick_bands(result) if b in lcs.curves]
@@ -217,6 +259,7 @@ def plot_lightcurves(result, lcs, driver=None, bands=None, delta=None,
         hi = max(L.loc[b, "lag"] + 4 * L.loc[b, "lag_err"] for b in bands)
         lag_range = (min(lo, -0.5), max(hi, 0.5))
 
+    _check_ebmv(lcs)
     if mjd is not None:
         xlim = tuple(mjd)
     if xlim is None:
@@ -237,13 +280,6 @@ def plot_lightcurves(result, lcs, driver=None, bands=None, delta=None,
     if top:
         axd = fig.add_subplot(outer[0, 0])
         plot_driver(driver, ax=axd, xlim=xlim, shift=shift)
-        if mjd is not None:
-            w = (driver.t + shift >= xlim[0]) & (driver.t + shift <= xlim[1])
-            if w.any():
-                lo_ = (driver.X - driver.X_err)[w].min()
-                hi_ = (driver.X + driver.X_err)[w].max()
-                pad = 0.1 * (hi_ - lo_ + 1e-9)
-                axd.set_ylim(lo_ - pad, hi_ + 0.3 * (hi_ - lo_ + 1e-9))
         axd.set_xlabel("")
         axd.tick_params(labelbottom=False)
         if label_bands:
@@ -283,20 +319,23 @@ def plot_lightcurves(result, lcs, driver=None, bands=None, delta=None,
         fl = lc["flux"][inw] if mjd is not None and inw.any() else lc["flux"]
         y0, y1 = fl.min(), fl.max()
         if driver is not None:
-            m = _model.model_lightcurve(result, b, driver, delta=delta)
+            m = _model.model_lightcurve(result, b, driver, delta=delta,
+                                        method=method)
             ax1.fill_between(m["t"], m["model"] - m["err"],
                              m["model"] + m["err"], color="0.45", alpha=0.6,
                              lw=0, zorder=1)
             ax1.plot(m["t"], m["model"], color="k", lw=0.6, zorder=2)
             if mjd is not None:
+                # range from the data and the model curve, not its envelope
+                # (which is unbounded where X(t) is unconstrained)
                 mw = (m["t"] >= xlim[0]) & (m["t"] <= xlim[1])
                 if mw.any():
-                    y0 = min(y0, (m["model"] - m["err"])[mw].min()) \
-                        if inw.any() else (m["model"] - m["err"])[mw].min()
-                    y1 = max(y1, (m["model"] + m["err"])[mw].max()) \
-                        if inw.any() else (m["model"] + m["err"])[mw].max()
+                    mlo, mhi = m["model"][mw].min(), m["model"][mw].max()
+                    y0 = min(y0, mlo) if inw.any() else mlo
+                    y1 = max(y1, mhi) if inw.any() else mhi
             if ax2 is not None:
-                res = _model.residuals(result, b, driver, lc, delta=delta)
+                res = _model.residuals(result, b, driver, lc, delta=delta,
+                                       method=method)
                 ax2.axhline(0, color="k", ls="--", lw=0.6)
                 ax2.errorbar(res["t"], res["chi"], yerr=1, ls="none",
                              marker="o", ms=1.3, mfc=col, mec="k", mew=0.2,
@@ -372,7 +411,7 @@ def plot_lightcurve(result, lcs, band, driver=None, delta=None, ref=None,
     """
     if isinstance(lcs, pd.DataFrame):
         from .io import LightCurveSet
-        lcs = LightCurveSet(pd.DataFrame(), {band: lcs}, {"ebmv": None})
+        lcs = LightCurveSet(pd.DataFrame(), {band: lcs}, {})   # E(B-V) is the caller's
     return plot_lightcurves(result, lcs, driver, bands=[band], delta=delta,
                             ref=ref, width=width, panel_height=panel_height,
                             width_ratios=width_ratios, **kw)
@@ -554,7 +593,7 @@ def plot_fluxflux(result, bands=None, lcs=None, driver=None, delta=None,
                   legend=True, figsize=(COL_W, 2.9)):
     """
     Flux against the driving light curve X: each band's linear model
-    mean + rms X with its 1-sigma band, the data at X(t - tau) when ``lcs``
+    mean + rms X with its 1-sigma band, the data at x~(t) - tau dX/dt when ``lcs``
     and ``driver`` are given, and vertical lines at the constant-component
     (X_g, red dash-dot), faint (X_f) and bright (X_b) levels.
     label_bands : band names in the right margin. legend : legend above.
@@ -577,6 +616,8 @@ def plot_fluxflux(result, bands=None, lcs=None, driver=None, delta=None,
         ax.plot(xx, y, color=c, lw=1.1)
         ymax = max(ymax, y.max())
         if lcs is not None and driver is not None and b in lcs.curves:
+            if b == bands[0]:
+                _check_ebmv(lcs)
             p = _model.fluxflux_points(result, b, driver, lcs[b], delta)
             ax.errorbar(p["X"], p["flux"], yerr=p["err"], ls="none", marker="o",
                         ms=1.3, color=c, alpha=0.8, elinewidth=0.4)
