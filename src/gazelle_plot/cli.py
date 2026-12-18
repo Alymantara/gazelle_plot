@@ -1,4 +1,5 @@
-"""Command line: gazelle-plot results.out [--driver X] [--lis L] [--out DIR]"""
+"""Command line: gazelle-plot results.out [--driver X] [--lis L --ebmv E]
+[--method M] [--out DIR]"""
 
 from __future__ import annotations
 
@@ -14,8 +15,17 @@ def main(argv=None):
     ap.add_argument("--driver", help="X(t) file written by Gazelle (gzl_X.txt)")
     ap.add_argument("--lis", help="Gazelle light-curve list (*.lis)")
     ap.add_argument("--ebmv", type=float, default=None,
-                    help="Milky Way E(B-V) to deredden the light curves with,"
-                         " as Gazelle did (default 0)")
+                    help="Milky Way E(B-V) Gazelle dereddened with (its AGN "
+                         "table value; Gazelle does not write it to its "
+                         "output). Give it with --lis, or 0 if Gazelle used "
+                         "none; without it the data are not dereddened, "
+                         "chi is offset, and a warning is printed")
+    ap.add_argument("--method", default="gazelle",
+                    choices=["gazelle", "gazelle_dxdt", "shift"],
+                    help="model to rebuild: gazelle = current Gazelle "
+                         "(x~(t-tau), default); gazelle_dxdt = Gazelle "
+                         "before 2026-04-24 (x~(t) - tau dX/dt); shift = "
+                         "interpolated X(t-tau)")
     ap.add_argument("--bands", nargs="*", help="bands for multi-panel plots")
     ap.add_argument("--ref", help="reference band for the lags (e.g. B)")
     ap.add_argument("--no-driver", action="store_true",
@@ -38,7 +48,7 @@ def main(argv=None):
         print("wrote", p)
     if a.latex:
         res.to_latex(out / "table.tex", bands=a.bands, ref=a.ref,
-                     rest=not a.obs)
+                     rest=not a.obs, ebmv=a.ebmv)
         print("wrote", out / "table.tex")
     gp.use_style()
     rest = not a.obs
@@ -61,10 +71,16 @@ def main(argv=None):
             warnings.simplefilter("always")
             figs["lightcurves"] = gp.plot_lightcurves(
                 res, lcs, drv, bands=a.bands, ref=a.ref,
-                show_driver=not a.no_driver)[0]
+                show_driver=not a.no_driver, method=a.method)[0]
         if drv is not None:
             figs["fluxflux"] = gp.plot_fluxflux(res, bands=a.bands, lcs=lcs,
-                                                driver=drv)[0]
+                                                driver=drv,
+                                                method=a.method)[0]
+            print("sys rebuilt from the residuals / table (should match):")
+            for b in (a.bands or res.bands):
+                if b in lcs.curves:
+                    print(f"  {b:8s} {gp.rebuild_sys(res, b, drv, lcs[b], method=a.method):.3f}"
+                          f" / {res.row(b)['sys']:.3f}")
     for name, fig in figs.items():
         for p in gp.save_figure(fig, out / name, a.formats):
             print("wrote", p)

@@ -443,18 +443,25 @@ the MNRAS class.
 ## Command line
 
 ```bash
-gazelle-plot fort.42 --driver gzl_X.txt --lis lightcurves.lis \
+gazelle-plot fort.42 --driver gzl_X.txt --lis lightcurves.lis --ebmv 0.011 \
     --ref B --latex --out gazelle_plots
 ```
 
+Without installing, run `PYTHONPATH=src python -m gazelle_plot.cli …`.
 This writes `csv/` (fluxes, sed, lags, driver, light curves), `table.tex`
 and every figure as PDF and PNG.
+
+With `--lis` and `--driver`, it also prints σ_sys rebuilt from the residuals
+next to Gazelle's table value. They match when `--ebmv` and `--method` are
+the ones Gazelle used, so a mismatch flags a wrong E(B−V) or the wrong
+Gazelle version.
 
 | option | effect |
 |---|---|
 | `--driver` | X(t) file: adds the X(t), light-curve and flux–flux-with-data figures |
 | `--lis` | light-curve list |
-| `--ebmv` | Milky Way E(B−V) to deredden with, as Gazelle did |
+| `--ebmv` | Milky Way E(B−V) Gazelle dereddened with (from its AGN table). Gazelle doesn't write it to its output, so give it with `--lis`, or `0` if Gazelle used none. Without it, the plots warn and χ is offset |
+| `--method` | `gazelle` (current Gazelle, default), `gazelle_dxdt` (Gazelle before 2026-04-24) or `shift` |
 | `--bands` | bands for the multi-panel figures |
 | `--ref` | reference band for the lags |
 | `--no-driver` | drop the X(t) panel from the light-curve figure |

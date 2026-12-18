@@ -206,3 +206,13 @@ def test_latex_states_dereddening(synth):
     assert "Galactic extinction" in synth.to_latex()
     assert "E(B-V) = 0.011" in synth.to_latex(ebmv=0.011)
     assert "Galactic extinction" not in synth.to_latex(columns=("band", "lag"))
+
+
+def test_cli(tmp_path):
+    from gazelle_plot.cli import main
+    p = gp.make_demo(tmp_path / "d")
+    out = tmp_path / "o"
+    main([str(p["results"]), "--driver", str(p["driver"]), "--lis",
+          str(p["lis"]), "--ebmv", "0", "--ref", "B", "--latex",
+          "--formats", "png", "--out", str(out)])
+    assert (out / "lightcurves.png").exists() and (out / "table.tex").exists()
