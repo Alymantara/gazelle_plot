@@ -1,28 +1,32 @@
 """
 Gazelle's light-curve model, rebuilt from its output.
 
-How Gazelle evaluates its model at a time t (gazelle.for, "Revise SEDs"):
+Gazelle has evaluated its model at a time t in two ways (gazelle.for, the
+"xtmt" switch, changed 2026-04-24):
 
-    F(lambda, t) = avg + rms * [ x~(t) - tau * dX/dt(t) ]
+  current  (2026-04-24 on, xtmt = .true.):
+      F(lambda, t) = avg + rms * x~(t - tau)
+      X(t) is built from every band's data at its lag-shifted time t - tau.
+  earlier  (before 2026-04-24):
+      F(lambda, t) = avg + rms * [ x~(t) - tau * dX/dt(t) ]
+      X(t) is built from the data at their observed times (no shift); the
+      lag is a first-order term with dX/dt the centred grid difference.
 
-* X(t) is built on a uniform time grid from every band's data at its
-  *observed* time (no lag shift) and written to the X file with sigma_X.
-* x~(t) is that grid X(t) smoothed once more by the ROA window (same shape
-  and half-width Delta), with weights win((t_i - t)/Delta) / sigma_X,i^2.
-  Gazelle evaluates the model at the data times this way, not by
-  interpolating the grid.
-* the lag enters as the first-order (Taylor) term -tau * rms * dX/dt, with
-  dX/dt the centred difference on the grid; tau is the observed-frame lag
-  relative to X(t).
-* Gazelle's extra error ``sys`` is the maximum-likelihood excess rms of the
-  residuals about the zero-lag model avg + rms x~(t).
+In both, x~ is the X(t) grid of the X file smoothed once more by the ROA
+window (same shape and half-width Delta), weights win((t_i - t)/Delta) /
+sigma_X,i^2: Gazelle evaluates the model at the data times this way, not by
+interpolating the grid. ``sys`` is the maximum-likelihood excess rms of the
+residuals (current: about the full model; earlier: about the zero-lag model
+avg + rms x~(t)). Rebuilding sys this way reproduces the table to its printed
+precision, which is how the two versions were checked.
 
-``model_lightcurve(method="gazelle")`` (the default) follows these steps,
-so the model, the chi residuals and the flux-flux points are the ones Gazelle
-fitted. Rebuilding sys from the zero-lag residuals reproduces the table to
-its printed precision; ``include_lag=False`` gives that zero-lag model.
-``method="shift"`` is the simpler X(t - tau) interpolation used before
-2026-12-18 (smoother residual structure is lost; chi^2/N comes out below 1).
+The output files do not say which version wrote them, so the choice is
+explicit: ``method="gazelle"`` (default, current Gazelle),
+``method="gazelle_dxdt"`` (Gazelle before 2026-04-24), or
+``method="shift"`` (plain interpolation of the X file at t - tau, not
+Gazelle's own evaluation; its residuals are too small, chi^2/N < 1). A wrong
+choice shows as sys rebuilt from the residuals (``rebuild_sys``) not matching
+the table.
 
 The 1-sigma envelope is
     sigma_F^2 = (rms sigma_X)^2 + sigma_avg^2 + (X sigma_rms)^2.
@@ -40,7 +44,9 @@ import pandas as pd
 
 __all__ = ["model_lightcurve", "fluxflux_points", "fluxflux_line",
            "check_consistency", "residuals", "estimate_driver", "roa",
-           "gazelle_x"]
+           "gazelle_x", "rebuild_sys", "METHODS"]
+
+METHODS = ("gazelle", "gazelle_dxdt", "shift")
 
 
 def check_consistency(result, driver, warn=True) -> bool:
@@ -110,30 +116,59 @@ def model_lightcurve(result, band, driver, t=None, delta=None,
                      include_lag=True) -> pd.DataFrame:
     """Model light curve of ``band`` at times ``t`` (default: the X(t) grid).
 
-    method="gazelle" (default): avg + rms [x~(t) - tau dX/dt], Gazelle's own
-        evaluation (see the module docstring); include_lag=False drops the
-        lag term, giving the model Gazelle's ``sys`` is fitted to.
-    method="shift": avg + rms X(t - tau), interpolated (pre-2026-12-18).
+    method="gazelle" (default): avg + rms x~(t - tau), current Gazelle
+        (2026-04-24 on).
+    method="gazelle_dxdt": avg + rms [x~(t) - tau dX/dt], Gazelle before
+        2026-04-24.
+    method="shift": avg + rms X(t - tau), interpolated from the X file.
+    include_lag=False sets tau = 0.  See the module docstring.
     Returns DataFrame t, model, err (1 sigma)."""
     r = result.row(band, delta)
     lag = float(r.get(lag_col, 0.0)) if np.isfinite(r.get(lag_col, np.nan)) \
         else 0.0
-    if method == "gazelle":
-        if t is None:
-            t = driver.t
-        xs, sX, dX = gazelle_x(result, driver, t)
-        X = xs - (lag * dX if include_lag else 0.0)
-    elif method == "shift":
-        if t is None:
-            t = driver.t + lag
-        X, sX = driver(t, lag)
-    else:
-        raise ValueError(f"method must be 'gazelle' or 'shift', not {method!r}")
+    if not include_lag:
+        lag = 0.0
+    X, sX, t = _driver_at(result, driver, t, lag, method)
     mean, rms = r["mean"], r["rms"]
     err = np.sqrt((rms * sX) ** 2 + r.get("mean_err", 0.0) ** 2
                   + (X * r.get("rms_err", 0.0)) ** 2)
     return pd.DataFrame(dict(t=np.asarray(t, float), model=mean + rms * X,
                              err=err))
+
+
+def _driver_at(result, driver, t, lag, method):
+    """X and sigma_X used by ``method`` for data at times t (default: the
+    grid, shifted by the lag where the model is X(t - tau))."""
+    if method == "gazelle":
+        t = driver.t + lag if t is None else np.asarray(t, float)
+        tt = np.asarray(t, np.float32).astype(float) - np.float32(lag)
+        X, sX, _ = gazelle_x(result, driver, tt)
+    elif method == "gazelle_dxdt":
+        t = driver.t if t is None else np.asarray(t, float)
+        xs, sX, dX = gazelle_x(result, driver, t)
+        X = xs - lag * dX
+    elif method == "shift":
+        t = driver.t + lag if t is None else np.asarray(t, float)
+        X, sX = driver(t, lag)
+    else:
+        raise ValueError(f"method must be one of {METHODS}, not {method!r}")
+    return X, sX, np.asarray(t, float)
+
+
+def rebuild_sys(result, band, driver, lc, delta=None, method="gazelle"):
+    """Gazelle's extra error rebuilt from the residuals about the model
+    (maximum likelihood, as Gazelle's ARX2). Matching the table's ``sys``
+    confirms that ``method`` is the Gazelle version that made the run and
+    that ``lc`` was read with Gazelle's E(B-V)."""
+    from scipy.optimize import minimize_scalar
+    m = model_lightcurve(result, band, driver, t=lc["t"].to_numpy(),
+                         delta=delta, method=method,
+                         include_lag=(method != "gazelle_dxdt"))
+    res = lc["flux"].to_numpy() - m["model"].to_numpy()
+    v = lc["err"].to_numpy() ** 2
+    f = lambda q: 0.5 * np.sum(res ** 2 / (v + q * q) + np.log(v + q * q))
+    hi = 5 * np.std(res) + 1e-12
+    return float(minimize_scalar(f, bounds=(0, hi), method="bounded").x)
 
 
 def residuals(result, band, driver, lc, delta=None, add_sys=True,
@@ -159,15 +194,11 @@ def residuals(result, band, driver, lc, delta=None, add_sys=True,
 def fluxflux_points(result, band, driver, lc, delta=None,
                     method="gazelle") -> pd.DataFrame:
     """Data of ``band`` against the driver as Gazelle evaluates it at the data
-    times, x~(t) - tau dX/dt (method="shift": X(t - tau)).
+    times (method as in ``model_lightcurve``).
     Returns DataFrame X, X_err, flux, err."""
     r = result.row(band, delta)
     lag = float(r.get("lag", 0.0)) if np.isfinite(r.get("lag", np.nan)) else 0.0
-    if method == "gazelle":
-        xs, sX, dX = gazelle_x(result, driver, lc["t"].to_numpy())
-        X = xs - lag * dX
-    else:
-        X, sX = driver(lc["t"].to_numpy(), lag)
+    X, sX, _ = _driver_at(result, driver, lc["t"].to_numpy(), lag, method)
     sys = float(r.get("sys", 0.0)) if np.isfinite(r.get("sys", np.nan)) else 0.0
     return pd.DataFrame(dict(X=X, X_err=sX, flux=lc["flux"].to_numpy(),
                              err=np.sqrt(lc["err"].to_numpy() ** 2 + sys ** 2)))

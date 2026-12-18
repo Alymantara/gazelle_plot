@@ -14,7 +14,7 @@ from .io import (GazelleResult, Driver, LightCurveSet, read_out, read_csv,
                  LATEX_COLUMNS, LATEX_DEFAULT)
 from .model import (model_lightcurve, residuals, fluxflux_points,
                     fluxflux_line, check_consistency, estimate_driver,
-                    roa, gazelle_x)
+                    roa, gazelle_x, rebuild_sys, METHODS)
 from .plotting import (use_style, style_path, band_colors, pick_bands,
                        plot_driver, plot_lightcurves, plot_lightcurve, plot_lag_spectrum,
                        plot_lag_distributions, plot_fluxflux, plot_sed,

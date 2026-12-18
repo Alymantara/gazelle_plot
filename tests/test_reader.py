@@ -183,10 +183,21 @@ def test_roa_and_gazelle_model(tmp_path):
     g = gp.residuals(r, "B", d, l["B"])                     # Gazelle's model
     s = gp.residuals(r, "B", d, l["B"], method="shift")     # X(t - tau)
     assert np.isfinite(g.chi).all() and np.isfinite(s.chi).all()
+    row = r.row("z")
     z = gp.model_lightcurve(r, "z", d, t=[60050.0], include_lag=False)
     xs, _, _ = gp.gazelle_x(r, d, [60050.0])
-    row = r.row("z")
     assert z.model[0] == pytest.approx(row["mean"] + row["rms"] * xs[0])
+    # current Gazelle: x~ at t - tau; the demo is simulated with it
+    z = gp.model_lightcurve(r, "z", d, t=[60050.0])
+    xs, _, _ = gp.gazelle_x(r, d, [60050.0 - row["lag"]])
+    assert z.model[0] == pytest.approx(row["mean"] + row["rms"] * xs[0],
+                                       rel=1e-6)
+    for m in gp.METHODS:
+        gp.residuals(r, "B", d, l["B"], method=m)
+    sys = {m: gp.rebuild_sys(r, "z", d, l["z"], method=m)
+           for m in ("gazelle", "gazelle_dxdt")}
+    true = r.row("z")["sys"]
+    assert abs(sys["gazelle"] - true) < abs(sys["gazelle_dxdt"] - true) + 1e-3
     with pytest.raises(ValueError):
         gp.model_lightcurve(r, "z", d, method="nope")
 

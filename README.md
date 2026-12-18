@@ -223,27 +223,33 @@ est = gp.estimate_driver(res, lcs)                # approximate X(t) from table 
 
 **How Gazelle evaluates its model, and how it is rebuilt here.** The
 light-curve model, the χ residuals and the flux–flux points follow
-`gazelle.for` step by step:
+`gazelle.for` step by step. Gazelle's model changed on 2026-04-24 (its
+`xtmt` switch), so `gazelle_plot` rebuilds either version:
 
-- X(t) is built on a uniform grid from every band's data at its *observed*
-  time, with no lag shift, and written to the X file with σ_X.
-- At a data time t, Gazelle doesn't interpolate that grid. It smooths it
-  once more with the ROA window (same shape and Δ), giving x̃(t).
-- The lag enters as a first-order term, so the model is
-  F(t) = F̄ + ΔF·[x̃(t) − τ·dX/dt], where dX/dt is the centred difference
-  on the grid and τ the observed-frame lag relative to X(t).
-- σ_sys is the maximum-likelihood excess rms of the residuals about the
+| `method=` | Gazelle version | model at a data time t | X(t) built from |
+|---|---|---|---|
+| `"gazelle"` (default) | current, 2026-04-24 on | F̄ + ΔF·x̃(t − τ) | data at t − τ |
+| `"gazelle_dxdt"` | before 2026-04-24 | F̄ + ΔF·[x̃(t) − τ·dX/dt] | data at t (no shift) |
+| `"shift"` | neither | F̄ + ΔF·X(t − τ), interpolated | — |
+
+In both Gazelle versions:
+- x̃ is not an interpolation of the X file. Gazelle smooths the X(t) grid
+  once more with the ROA window (same shape and Δ) at the time where the
+  model is evaluated.
+- Times are single precision, as in Gazelle.
+- σ_sys is the maximum-likelihood excess rms of the residuals. The current
+  version fits it about the full model; the older one fits it about the
   zero-lag model F̄ + ΔF·x̃(t).
 
-`model_lightcurve(method="gazelle")` is the default and does exactly this,
-including Gazelle's single-precision times. On a real run, refitting σ_sys
-from the rebuilt zero-lag residuals reproduces the table to its printed
-precision in every band. Options:
-- `include_lag=False` gives that zero-lag model.
-- `method="shift"` gives the simpler F̄ + ΔF·X(t − τ). It isn't Gazelle's
-  model: its residuals are too small, with χ²/N ≈ 0.75 instead of ≈ 1.
-- `gp.roa(t, d, s, tf, shape, delta)` is Gazelle's running optimal
-  average, and `gp.gazelle_x` returns x̃(t), σ_X and dX/dt.
+**Which version made my run?** The output files don't say. Use
+`gp.rebuild_sys(res, band, drv, lcs[band], method=…)`: the right method
+reproduces the table's `sys` to its printed precision in every band, and the
+wrong one doesn't. On the same NGC 4051 data, each method matched its own
+Gazelle version exactly. `method="shift"` doesn't match either version: its
+σ_sys comes out 10–25 % low and χ²/N ≈ 0.75.
+
+`gp.roa(t, d, s, tf, shape, delta)` is Gazelle's running optimal average,
+and `gp.gazelle_x` returns x̃(t), σ_X and dX/dt.
 
 **Model envelope.** The 1σ envelope combines the X(t) uncertainty with the
 errors on F̄ and ΔF: σ² = (ΔF·σ_X)² + σ_F̄² + (X·σ_ΔF)².
@@ -363,7 +369,8 @@ MCMC chains, e.g. PyROA's, as outlines. Options: `ref`, `bands`, `ncols`,
 ![flux-flux](docs/images/fluxflux.png)
 
 F against X for each band, as in PyROA's `FluxFlux`, with the model line and
-its 1σ band. With `lcs=` and `driver=`, the data are plotted at the driver value Gazelle uses for them, x̃(t) − τ·dX/dt.
+its 1σ band. With `lcs=` and `driver=`, the data are plotted at the driver value Gazelle uses for them
+(x̃(t − τ) for the current Gazelle; `method=` as above).
 Vertical lines mark X_g, X_f and X_b. As in Gazelle, X_g is the largest X at
 which a band's flux reaches zero, so the bluest band's line passes through
 zero there; each band's flux at X_g is its constant component. Band names are off by

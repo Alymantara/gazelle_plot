@@ -8,11 +8,11 @@ is simulated; nothing comes from a real object. Use it to try the package,
 or as a template for the formats.
 
 The data follow Gazelle's model as Gazelle evaluates it (see
-gazelle_plot.model): F(lam, t) = mean + rms [x~(t) - tau dX/dt], where X(t)
-is a smoothed damped random walk normalised to mean 0, rms 1 on a uniform
-grid, x~ is X re-smoothed by the ROA window at the observed time, and the
-lags tau ~ lam^(4/3) are measured, like Gazelle's, from the composite X(t)
-(their mean is 0). There is a constant (host-galaxy)
+gazelle_plot.model; current Gazelle): F(lam, t) = mean + rms x~(t - tau),
+where X(t) is a smoothed damped random walk normalised to mean 0, rms 1 on a
+uniform grid, x~ is X re-smoothed by the ROA window at the lag-shifted time,
+and the lags tau ~ lam^(4/3) are measured from the composite X(t) (their
+mean is 0). There is a constant (host-galaxy)
 component that rises to the red. As in Gazelle, Xg is the largest X at which
 a band's flux reaches zero, so the constant is 0 in the bluest band.
 """
@@ -94,14 +94,11 @@ def make_demo(outdir="gazelle_demo", seed=3, z=0.03, agn="Demo AGN",
         keep &= (tobs < t0 + gap[0]) | (tobs > t0 + gap[1])
     tobs = tobs[keep]
     from .model import roa as _roa
-    xs_obs, _ = _roa(tg, X, Xe, tobs.astype(np.float32).astype(float),
-                     roa[0], roa[1])
-    im = np.r_[0, np.arange(len(tg) - 1)]
-    ip = np.r_[np.arange(1, len(tg)), len(tg) - 1]
-    dX_obs = np.interp(tobs, tg, (X[ip] - X[im]) / (tg[ip] - tg[im]))
+    t32 = tobs.astype(np.float32)
     for (name, lp, fw), m, s, tl, sy in zip(bands, mean, rms, tau, sys):
         err = 0.006 * m + 0.01
-        x = xs_obs - tl * dX_obs
+        x, _ = _roa(tg, X, Xe, (t32 - np.float32(tl)).astype(float),
+                    roa[0], roa[1])
         f = m + s * x + rng.normal(0, np.hypot(err, sy), len(tobs))
         fn = f"lc/{name}.dat"
         np.savetxt(out / fn, np.c_[tobs, f, np.full_like(f, err)],

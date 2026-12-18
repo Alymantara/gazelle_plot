@@ -241,8 +241,10 @@ def plot_lightcurves(result, lcs, driver=None, bands=None, delta=None,
     label_bands : band names in the panels.
     mjd : (start, end) time window to show; the y ranges follow the data
         and model inside it. ``xlim`` sets the axis alone.
-    method : "gazelle" (Gazelle's own model, default) or "shift"
-        (X(t - tau) interpolation); see ``model_lightcurve``.
+    method : which Gazelle model to rebuild: "gazelle" (current Gazelle,
+        x~(t - tau); default), "gazelle_dxdt" (Gazelle before 2026-04-24,
+        x~(t) - tau dX/dt) or "shift" (interpolated X(t - tau)); see
+        ``model_lightcurve``. ``rebuild_sys`` tells which one made a run.
     """
     bands = list(bands) if bands is not None else [
         b for b in pick_bands(result) if b in lcs.curves]
@@ -590,10 +592,11 @@ def plot_lag_distributions(result, bands=None, delta=None, ref=None,
 # ─────────────────────────────────────────────────────────────────────────────
 def plot_fluxflux(result, bands=None, lcs=None, driver=None, delta=None,
                   ax=None, colors=None, xlim=None, label_bands=False,
-                  legend=True, figsize=(COL_W, 2.9)):
+                  legend=True, figsize=(COL_W, 2.9), method="gazelle"):
     """
     Flux against the driving light curve X: each band's linear model
-    mean + rms X with its 1-sigma band, the data at x~(t) - tau dX/dt when ``lcs``
+    mean + rms X with its 1-sigma band, the data at the driver value Gazelle
+    used for them (``method``, as in ``model_lightcurve``) when ``lcs``
     and ``driver`` are given, and vertical lines at the constant-component
     (X_g, red dash-dot), faint (X_f) and bright (X_b) levels.
     label_bands : band names in the right margin. legend : legend above.
@@ -618,7 +621,8 @@ def plot_fluxflux(result, bands=None, lcs=None, driver=None, delta=None,
         if lcs is not None and driver is not None and b in lcs.curves:
             if b == bands[0]:
                 _check_ebmv(lcs)
-            p = _model.fluxflux_points(result, b, driver, lcs[b], delta)
+            p = _model.fluxflux_points(result, b, driver, lcs[b], delta,
+                                       method=method)
             ax.errorbar(p["X"], p["flux"], yerr=p["err"], ls="none", marker="o",
                         ms=1.3, color=c, alpha=0.8, elinewidth=0.4)
             ymax = max(ymax, np.nanmax(p["flux"]))
